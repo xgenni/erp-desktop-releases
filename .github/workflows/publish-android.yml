@@ -1,0 +1,43 @@
+# نشر تطبيق أندرويد: ارفع app-release.apk الموقّع على البرانش «android» ⇒ يبقى ريليز android-latest.
+# الريبو عام ⇒ الدقايق دي مابتتحسبش. التوقيع بيتعمل برّه: مفيش مفتاح ولا سر هنا.
+# الريليز prerelease دايماً: برامج الويندوز بتقرا releases/latest، ولازم تفضل ريليز الديسكتوب.
+name: Publish Android app
+on:
+  push:
+    branches: [android]
+    paths: [app-release.apk]
+permissions:
+  contents: write
+concurrency: publish-android
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: android-latest
+      # بصمة مفتاح التوقيع الثابت (عامة): ملف بمفتاح تاني كل التليفونات هترفضه
+      SIGNER: 5be0f78d652e440f87984b490430c44bdcb2508bf3c0e099111f847b0f91decf
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check, then publish
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs app-release.apk | grep -q "SHA-256 digest: $SIGNER" || { echo "::error::wrong signing key"; exit 1; }
+          info=$("$BT/aapt2" dump badging app-release.apk | head -1)
+          grep -q "name='com.erpplatform.app'" <<<"$info" || { echo "::error::wrong app"; exit 1; }
+          build=$(sed -E "s/.*versionCode='([0-9]+)'.*/\1/" <<<"$info")
+          before=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if old=$(gh release view "$TAG" --json body --jq .body 2>/dev/null); then
+            [ "$build" -gt "$(jq -r .build <<<"$old")" ] || { echo "::error::build $build is not newer"; exit 1; }
+            # الملف الأول وبعده الرقم: تليفون بيسأل في النص مايلاقيش رقم جديد على ملف قديم
+            gh release upload "$TAG" app-release.apk --clobber
+            gh release edit "$TAG" --notes "{\"build\":$build}" --prerelease
+          else
+            gh release create "$TAG" app-release.apk --target "$GITHUB_SHA" --title "ERP Android" --notes "{\"build\":$build}" --prerelease --latest=false
+          fi
+          after=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          [ "$before" = "$after" ] || { echo "::error::releases/latest changed from $before to $after"; exit 1; }
+          echo "build $build published; latest is still $after"
